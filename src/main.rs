@@ -6,6 +6,7 @@ use std::io::Write;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+use std::fs::File;
 
 // ==========================================
 // CONFIGURACIÓN CONSTANTE
@@ -67,6 +68,10 @@ struct SysmicHmi {
 
     // Diagnóstico AS5600
     diag_data: Option<DiagData>,
+
+    // Grabación CSV
+    is_recording: bool,
+    recorded_data: Vec<[f64; 5]>, // [tiempo, vel1, vel2, vel3, vel4]
 }
 
 impl Default for SysmicHmi {
@@ -84,6 +89,8 @@ impl Default for SysmicHmi {
             rx_channel: None,
             tx_channel: None,
             diag_data: None,
+            is_recording: false,
+            recorded_data: Vec::new(),
         };
         app.refresh_ports();
         app
@@ -211,6 +218,18 @@ impl SysmicHmi {
         self.tx_channel = None;
         self.connected_port = None;
     }
+
+    fn save_recording_csv(&mut self) {
+        let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let filename = format!("recording_{}.csv", timestamp);
+        if let Ok(mut file) = File::create(&filename) {
+            let _ = writeln!(file, "tiempo_s,vel_rueda1_rad_s,vel_rueda2_rad_s,vel_rueda3_rad_s,vel_rueda4_rad_s");
+            for row in &self.recorded_data {
+                let _ = writeln!(file, "{:.4},{:.4},{:.4},{:.4},{:.4}", row[0], row[1], row[2], row[3], row[4]);
+            }
+        }
+        self.recorded_data.clear();
+    }
 }
 
 impl eframe::App for SysmicHmi {
@@ -259,6 +278,16 @@ impl eframe::App for SysmicHmi {
                     }
                     self.last_angles = latest_angles;
                     self.last_time = t;
+
+                    if self.is_recording {
+                        self.recorded_data.push([
+                            t,
+                            self.current_vels[0],
+                            self.current_vels[1],
+                            self.current_vels[2],
+                            self.current_vels[3],
+                        ]);
+                    }
                 }
             }
         }
@@ -307,6 +336,18 @@ impl eframe::App for SysmicHmi {
                     } else {
                         if ui.button("Desconectar").clicked() {
                             self.disconnect_serial();
+                        }
+                        let rec_btn_text = if self.is_recording { "⏹ Detener Grabación" } else { "⏺ Grabar CSV" };
+                        let rec_btn_color = if self.is_recording { Color32::RED } else { Color32::from_rgb(0, 200, 0) };
+                        let rec_btn = egui::Button::new(egui::RichText::new(rec_btn_text).color(rec_btn_color));
+                        if ui.add(rec_btn).clicked() {
+                            if self.is_recording {
+                                self.is_recording = false;
+                                self.save_recording_csv();
+                            } else {
+                                self.recorded_data.clear();
+                                self.is_recording = true;
+                            }
                         }
                         if ui.button("🔍 Diagnóstico AS5600").clicked() {
                             if let Some(tx) = &self.tx_channel {
